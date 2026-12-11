@@ -1,1 +1,210 @@
-https://teachablemachine.withgoogle.com/models/30jXk9-DM/
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>موقف السيارات الذكي - Smart AI Parking Gate</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #111827;
+      color: #f9fafb;
+      margin: 0;
+      padding: 20px;
+      text-align: center;
+    }
+    .card {
+      max-width: 520px;
+      margin: auto;
+      background: #1f2937;
+      padding: 20px;
+      border-radius: 14px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    }
+    input, button {
+      width: 100%;
+      padding: 11px;
+      margin: 8px 0;
+      border-radius: 8px;
+      border: none;
+      font-size: 15px;
+      box-sizing: border-box;
+    }
+    input {
+      background: #374151;
+      color: #fff;
+      direction: ltr;
+      text-align: left;
+    }
+    button {
+      background: #2563eb;
+      color: #fff;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    .row { display: flex; gap: 10px; }
+    .row button { width: 50%; }
+    #webcam-container { margin: 14px auto; }
+    #label-container div {
+      background: #111827;
+      margin: 6px 0;
+      padding: 8px 12px;
+      border-radius: 8px;
+      text-align: right;
+    }
+    .status {
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #0f172a;
+      font-size: 14px;
+      color: #93c5fd;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Smart AI Parking Gate</h1>
+    <p>التحكم الذكي بالبوابة عبر Teachable Machine و micro:bit V2</p>
+
+    <label for="model-url">رابط نموذج Teachable Machine:</label>
+    <input id="model-url" type="text" value="https://teachablemachine.withgoogle.com/models/30jXk9-DM/" />
+
+    <button id="start-btn" onclick="initAI()">تشغيل الكاميرا والذكاء الاصطناعي</button>
+    <button id="ble-btn" onclick="connectBLE()">ربط micro:bit عبر البلوتوث (UART)</button>
+
+    <div class="row">
+      <button onclick="sendCommand('C')">إرسال أمر فتح (C)</button>
+      <button onclick="sendCommand('E')">إرسال أمر إغلاق/انتظار (E)</button>
+    </div>
+
+    <div id="webcam-container"></div>
+    <div id="label-container"></div>
+    <div id="status" class="status">الحالة: بانتظار التشغيل...</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <script>
+    const UART_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+    const UART_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+
+    let model, webcam, labelContainer, maxPredictions;
+    let rxCharacteristic = null;
+    let lastSentCmd = "";
+    let lastCmdTime = 0;
+
+    function setStatus(msg) {
+      document.getElementById("status").innerText = "الحالة: " + msg;
+    }
+
+    function normalizeUrl(url) {
+      let clean = (url || "").trim();
+      if (!clean.endsWith("/")) clean += "/";
+      return clean;
+    }
+
+    async function initAI() {
+      try {
+        setStatus("جاري تحميل النموذج وتشغيل الكاميرا...");
+        const baseUrl = normalizeUrl(document.getElementById("model-url").value);
+        const modelURL = baseUrl + "model.json";
+        const metadataURL = baseUrl + "metadata.json";
+
+        model = await tmImage.load(modelURL, metadataURL);
+        maxPredictions = model.getTotalClasses();
+
+        const flip = true;
+        webcam = new tmImage.Webcam(280, 280, flip);
+        await webcam.setup({ facingMode: "environment" });
+        await webcam.play();
+
+        const wc = document.getElementById("webcam-container");
+        wc.innerHTML = "";
+        wc.appendChild(webcam.canvas);
+
+        labelContainer = document.getElementById("label-container");
+        labelContainer.innerHTML = "";
+        for (let i = 0; i < maxPredictions; i++) {
+          labelContainer.appendChild(document.createElement("div"));
+        }
+
+        setStatus("النموذج والكاميرا يعملان بنجاح");
+        window.requestAnimationFrame(loop);
+      } catch (err) {
+        setStatus("خطأ في تحميل النموذج أو الكاميرا: " + err.message);
+      }
+    }
+
+    async function loop() {
+      webcam.update();
+      await predict();
+      window.requestAnimationFrame(loop);
+    }
+
+    async function predict() {
+      const prediction = await model.predict(webcam.canvas);
+      let topClass = prediction[0];
+
+      for (let i = 0; i < maxPredictions; i++) {
+        const p = prediction[i];
+        if (p.probability > topClass.probability) topClass = p;
+        labelContainer.childNodes[i].innerHTML =
+          `${p.className}: <strong>${(p.probability * 100).toFixed(1)}%</strong>`;
+      }
+
+      if (topClass.probability >= 0.80) {
+        const name = topClass.className.trim().toLowerCase();
+        if (name.includes("car") || name.includes("سيارة")) {
+          sendCommand("C", true);
+        } else if (name.includes("empty") || name.includes("فارغ") || name.includes("other")) {
+          sendCommand("E", true);
+        }
+      }
+    }
+
+    async function connectBLE() {
+      try {
+        if (!navigator.bluetooth) {
+          setStatus("المتصفح لا يدعم Web Bluetooth. استخدم Google Chrome.");
+          return;
+        }
+        setStatus("جاري البحث عن BBC micro:bit...");
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: "BBC micro:bit" }],
+          optionalServices: [UART_SERVICE_UUID]
+        });
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(UART_SERVICE_UUID);
+        rxCharacteristic = await service.getCharacteristic(UART_RX_UUID);
+        setStatus("تم الاتصال بـ micro:bit (" + (device.name || "micro:bit") + ")");
+      } catch (err) {
+        setStatus("فشل اتصال البلوتوث: " + err.message);
+      }
+    }
+
+    async function sendCommand(cmd, autoMode = false) {
+      const now = Date.now();
+      if (autoMode && cmd === lastSentCmd && (now - lastCmdTime) < 3000) return;
+
+      lastSentCmd = cmd;
+      lastCmdTime = now;
+
+      if (!rxCharacteristic) {
+        setStatus(`الأمر (${cmd}) جاهز — اربط micro:bit أولاً لإرساله`);
+        return;
+      }
+
+      try {
+        const encoder = new TextEncoder();
+        await rxCharacteristic.writeValue(encoder.encode(cmd + "\n"));
+        setStatus(`تم إرسال الأمر (${cmd}) إلى micro:bit`);
+      } catch (err) {
+        setStatus("خطأ أثناء إرسال الأمر: " + err.message);
+      }
+    }
+  </script>
+</body>
+</html>
